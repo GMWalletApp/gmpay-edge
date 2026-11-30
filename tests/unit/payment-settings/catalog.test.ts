@@ -41,6 +41,31 @@ describe("payment infrastructure catalog", () => {
 		}
 	});
 
+	it("registers Nano with a 30-decimal XNO asset and no seeded node", () => {
+		expect(initialChainRails).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					code: "nano",
+					family: "nano",
+					nativeSymbol: "XNO",
+				}),
+			]),
+		);
+		expect(
+			initialPaymentAssets.filter((asset) => asset.railCode === "nano"),
+		).toEqual([
+			expect.objectContaining({
+				code: "XNO",
+				kind: "native",
+				decimals: 30,
+				defaultConfirmations: 1,
+			}),
+		]);
+		expect(
+			initialChainConnections.map((connection) => String(connection.network)),
+		).not.toContain("nano");
+	});
+
 	it("registers provider rails and keeps their connections enabled by default", () => {
 		const requiredAssets = {
 			binance: ["USDT", "USDC"],
