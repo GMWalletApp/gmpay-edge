@@ -6,6 +6,7 @@ const providerAdapterIds = [
 	"binance",
 	"evm",
 	"exchangerate_host",
+	"nano",
 	"okpay",
 	"okx",
 	"solana",

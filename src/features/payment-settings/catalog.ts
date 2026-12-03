@@ -52,6 +52,14 @@ export const initialChainRails = [
 		family: "solana",
 		nativeSymbol: "SOL",
 	},
+	// No public node is seeded for Nano: the operator adds an RPC connection
+	// to a node they run or trust before a receiving method can scan.
+	{
+		code: "nano",
+		name: "Nano",
+		family: "nano",
+		nativeSymbol: "XNO",
+	},
 ] as const;
 
 export const initialExchangeRails = [
@@ -324,6 +332,8 @@ export const initialPaymentAssets = [
 		"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
 		6,
 	),
+	// 1 XNO = 10^30 raw, the unit every Nano node reports.
+	asset("nano-xno", "XNO", "nano", "XNO", "native", null, 30),
 	asset("binance-usdt", "USDT", "binance", "USDT", "external", null, 8),
 	asset("binance-usdc", "USDC", "binance", "USDC", "external", null, 8),
 	asset("okx-usdt", "USDT", "okx", "USDT", "external", null, 8),
