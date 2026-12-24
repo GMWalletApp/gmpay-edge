@@ -219,6 +219,38 @@ describe("Nano adapter", () => {
 		).resolves.toEqual([]);
 	});
 
+	it("never dates an undated block 1970 or counts it as a payment", async () => {
+		// Nodes report local_timestamp "0" for blocks from before early 2019.
+		node({
+			receivable: () => ({
+				blocks: {
+					[sendHash]: { amount: "1", source: payer },
+					[otherSendHash]: { amount: "2", source: payer },
+				},
+			}),
+			account_history: () => ({ history: [] }),
+			blocks_info: (body) => ({
+				blocks: Object.fromEntries(
+					(body.hashes as string[]).map((hash) => [
+						hash,
+						hash === sendHash
+							? send(merchant, 1n, { local_timestamp: "0" })
+							: send(merchant, 2n),
+					]),
+				),
+			}),
+		});
+		const transactions = await adapter().findTransactions({
+			address: merchant,
+			assetCode: "XNO",
+			sinceTimestampMs: 1767225000_000,
+		});
+		expect(transactions.map((item) => item.hash)).toEqual([otherSendHash]);
+		await expect(adapter().getTransaction(sendHash)).resolves.toBeNull();
+		const dated = await adapter().getTransaction(otherSendHash);
+		expect(dated?.timestamp.getTime()).toBe(1767225600_000);
+	});
+
 	it("treats an unopened receiving account as empty", async () => {
 		node({
 			receivable: () => ({ blocks: "" }),

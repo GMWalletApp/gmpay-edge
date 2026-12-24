@@ -239,7 +239,6 @@ export class NanoAdapter implements PaymentAdapter<NanoConfig> {
 			(transaction) =>
 				transaction.to === address &&
 				(sinceSeconds === undefined ||
-					transaction.timestamp.getTime() === 0 ||
 					transaction.timestamp.getTime() >= sinceSeconds * 1000),
 		);
 		return historyTruncated || receivableTruncated
@@ -344,6 +343,12 @@ export class NanoAdapter implements PaymentAdapter<NanoConfig> {
 		const to = normalizeNanoAddress(block.contents.link_as_account ?? "");
 		const from = normalizeNanoAddress(block.block_account);
 		if (!to || !from) return null;
+		// A node reports `local_timestamp` "0" for blocks it has no arrival time
+		// for (blocks from before early 2019). Such a block cannot be a payment
+		// for an order created now, and dating it 1970-01-01 would put a false
+		// time on the payment record, so it is not treated as a transaction.
+		const seconds = Number(block.local_timestamp);
+		if (!Number.isSafeInteger(seconds) || seconds <= 0) return null;
 		const confirmed = block.confirmed === true || block.confirmed === "true";
 		const height = BigInt(block.height);
 		return {
@@ -357,7 +362,7 @@ export class NanoAdapter implements PaymentAdapter<NanoConfig> {
 			blockNumber: height,
 			blockHash: hash,
 			confirmations: confirmed ? 1 : 0,
-			timestamp: new Date(Number(block.local_timestamp) * 1000),
+			timestamp: new Date(seconds * 1000),
 			success: true,
 			canonical: true,
 		};
