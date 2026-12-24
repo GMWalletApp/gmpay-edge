@@ -1,6 +1,7 @@
 import { officialProviderApiUrl } from "#/features/payment-settings/catalog";
 import { AptosAdapter } from "#/integrations/chains/aptos";
 import { EvmAdapter } from "#/integrations/chains/evm";
+import { NanoAdapter } from "#/integrations/chains/nano";
 import { SolanaAdapter } from "#/integrations/chains/solana";
 import { TonAdapter } from "#/integrations/chains/ton";
 import { TronAdapter } from "#/integrations/chains/tron";
@@ -284,7 +285,9 @@ async function createAdapter(
 		return null;
 	const apiKey =
 		endpoint &&
-		["tron", "evm", "ton", "aptos", "solana"].includes(connection.adapter)
+		["tron", "evm", "ton", "aptos", "solana", "nano"].includes(
+			connection.adapter,
+		)
 			? await loadPaymentConnectionApiKey(db, {
 					connectionId: connection.connection_id,
 					configEncrypted: connection.credential_config_encrypted,
@@ -319,6 +322,13 @@ async function createAdapter(
 			apiKey,
 			nativeAsset: nativeAsset(connection),
 			tokens: tokenConfiguration(connection, "master"),
+		}) as PaymentAdapter<unknown>;
+	if (connection.adapter === "nano" && endpoint)
+		return new NanoAdapter({
+			rpcUrl: endpoint,
+			apiKey,
+			nativeAsset: nativeAsset(connection),
+			timeoutMs: connection.timeout_ms ?? undefined,
 		}) as PaymentAdapter<unknown>;
 	if (connection.adapter === "aptos" && endpoint)
 		return new AptosAdapter({

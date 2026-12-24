@@ -99,9 +99,9 @@ describe("system installation", { timeout: 30_000 }, () => {
 			root_users: 1,
 			audits: 1,
 			runtime_settings: 4,
-			payment_rails: 11,
+			payment_rails: 12,
 			payment_ingresses: 15,
-			payment_assets: 28,
+			payment_assets: 29,
 			receiving_methods: 0,
 			exchange_rates: initialExchangeRates.length,
 			telegram_bots: 0,
@@ -216,6 +216,7 @@ describe("system installation", { timeout: 30_000 }, () => {
 			{ code: "base", kind: "chain", adapter: "evm" },
 			{ code: "bsc", kind: "chain", adapter: "evm" },
 			{ code: "ethereum", kind: "chain", adapter: "evm" },
+			{ code: "nano", kind: "chain", adapter: "nano" },
 			{ code: "polygon", kind: "chain", adapter: "evm" },
 			{ code: "solana", kind: "chain", adapter: "solana" },
 			{ code: "ton", kind: "chain", adapter: "ton" },
@@ -253,6 +254,7 @@ describe("system installation", { timeout: 30_000 }, () => {
 			"ethereum:ETH:native:18",
 			"ethereum:USDC:token:6",
 			"ethereum:USDT:token:6",
+			"nano:XNO:native:30",
 			"okpay:TRX:external:6",
 			"okpay:USDT:external:8",
 			"okx:USDC:external:8",
@@ -340,7 +342,7 @@ describe("system installation", { timeout: 30_000 }, () => {
 				default_confirmations: number;
 				rail: string;
 			}>();
-		expect(methodPolicy.results).toHaveLength(28);
+		expect(methodPolicy.results).toHaveLength(29);
 		expect(
 			methodPolicy.results.find((method) => method.rail === "tron"),
 		).toMatchObject({ default_confirmations: 20 });
@@ -389,9 +391,16 @@ describe("system installation", { timeout: 30_000 }, () => {
 		const automaticBases = rates.results
 			.filter((rate) => rate.source !== "manual")
 			.map((rate) => rate.id.replace(/^rate-/, "").replace(/-usdt$/, ""));
+		// XNO ships without a snapshot rate: it is not quotable until the first
+		// crypto-rate sync or a manual rate, so a stale seed can never price it.
 		expect(automaticBases).toEqual(
-			expect.arrayContaining(nativeCodes.map((code) => code.toLowerCase())),
+			expect.arrayContaining(
+				nativeCodes
+					.filter((code) => code !== "XNO")
+					.map((code) => code.toLowerCase()),
+			),
 		);
+		expect(rates.results.map((rate) => rate.id)).not.toContain("rate-xno-usdt");
 	});
 
 	it("hashes the exact password without trimming secret characters", async () => {
