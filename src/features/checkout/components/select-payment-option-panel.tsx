@@ -72,6 +72,19 @@ export function SelectPaymentOptionPanel({
 	const selected = assets.find(
 		(option) => option.paymentMethodId === paymentMethodId,
 	);
+	// Prefer a direct payment when the merchant already accepts Ethereum USDC.
+	const showBridgeHelp =
+		!busy &&
+		!onBack &&
+		!unavailableReason &&
+		selected?.railKind === "chain" &&
+		!selected.current &&
+		selected.network === "base" &&
+		selected.paymentMethodId === "base-usdc" &&
+		selected.asset === "USDC" &&
+		!options.some(
+			(option) => option.network === "ethereum" && option.asset === "USDC",
+		);
 
 	return (
 		<section className="w-full pb-4">
@@ -189,6 +202,22 @@ export function SelectPaymentOptionPanel({
 					>
 						{m.common_confirm()}
 					</Button>
+					{showBridgeHelp ? (
+						<details className="mt-4 text-muted-foreground text-sm">
+							<summary className="cursor-pointer text-foreground">
+								{m.checkout_usdc_on_ethereum()}
+							</summary>
+							<p className="my-2">{m.checkout_base_bridge_hint()}</p>
+							<a
+								className="text-foreground underline underline-offset-4"
+								href="https://www.bitpont.com/bridge/ethereum/usdc/base/usdc/"
+								rel="noopener noreferrer"
+								target="_blank"
+							>
+								{m.checkout_review_base_bridge()}
+							</a>
+						</details>
+					) : null}
 				</>
 			)}
 		</section>

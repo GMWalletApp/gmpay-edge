@@ -57,6 +57,50 @@ describe("checkout payment option panel", () => {
 		expect(onConfirm).toHaveBeenLastCalledWith(chain);
 	});
 
+	it("keeps optional wallet preparation separate from order confirmation", async () => {
+		const onConfirm = vi.fn();
+		const base = {
+			...option("chain", "Base"),
+			network: "base",
+			networkName: "Base",
+			paymentMethodId: "base-usdc",
+			asset: "USDC",
+		};
+		await renderPanel([base], onConfirm);
+		const details = container?.querySelector("details");
+		expect(details?.open).toBe(false);
+		await act(async () => details?.querySelector("summary")?.click());
+		const link = details?.querySelector("a");
+		expect(link?.href).toBe(
+			"https://www.bitpont.com/bridge/ethereum/usdc/base/usdc/",
+		);
+		expect(link?.target).toBe("_blank");
+		expect(link?.rel).toBe("noopener noreferrer");
+		expect(onConfirm).not.toHaveBeenCalled();
+		await click("Confirm");
+		expect(onConfirm).toHaveBeenCalledExactlyOnceWith(base);
+
+		for (const other of [
+			{ ...base, paymentMethodId: "custom-usdc" },
+			{ ...base, network: "polygon" },
+			{ ...base, current: true },
+			{ ...base, railKind: "wallet" as const },
+		]) {
+			await renderPanel([other]);
+			expect(container?.querySelector("details")).toBeNull();
+		}
+		await renderPanel([
+			base,
+			{
+				...base,
+				receivingMethodId: "method-ethereum",
+				paymentMethodId: "ethereum-usdc",
+				network: "ethereum",
+			},
+		]);
+		expect(container?.querySelector("details")).toBeNull();
+	});
+
 	async function click(label: string) {
 		const button = [...(container?.querySelectorAll("button") ?? [])].find(
 			(candidate) => candidate.textContent === label,
