@@ -521,6 +521,9 @@ describe("GMPay create transaction HTTP handler", () => {
 				{ DB: db } as Env,
 			);
 		};
+		const pinnedNow = Math.floor(Date.now() / 60_000) * 60_000 + 30_000;
+		vi.useFakeTimers({ toFake: ["Date"] });
+		vi.setSystemTime(pinnedNow);
 		try {
 			for (let attempt = 1; attempt <= AUTH_FAILURE_LIMIT; attempt++) {
 				expect(
@@ -559,6 +562,7 @@ describe("GMPay create transaction HTTP handler", () => {
 			);
 			expect(merchantQuery.status).toBe(200);
 		} finally {
+			vi.useRealTimers();
 			warn.mockRestore();
 			await db
 				.prepare(
