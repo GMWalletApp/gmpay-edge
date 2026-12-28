@@ -4,7 +4,10 @@ import {
 	type PaymentReviewApproval,
 	paymentReviewApprovalStatements,
 } from "#/features/payment-reviews/server/approval";
-import { paymentTargetAddressMatches } from "#/features/payments/server/attribution";
+import {
+	isTransactionTimestampEligible,
+	paymentTargetAddressMatches,
+} from "#/features/payments/server/attribution";
 import {
 	displayOrderAmounts,
 	type StoredOrderAmounts,
@@ -51,7 +54,7 @@ export async function recordPaymentTransaction(
 	const reviewApproval = commit?.reviewApproval;
 	const storedOrder = await env.DB.prepare(
 		`SELECT o.id, o.external_order_id, o.status, o.amount_minor,
-		 o.currency, o.currency_decimals, o.received_amount_units, o.expires_at, o.version,
+		 o.currency, o.currency_decimals, o.received_amount_units, o.created_at, o.expires_at, o.version,
 		 ops.expected_amount_units, ops.asset_code AS code, ops.rail_code AS network, ops.decimals,
 		 ops.target_value AS address, ops.required_confirmations
 		 FROM orders o
@@ -66,6 +69,7 @@ export async function recordPaymentTransaction(
 				status: OrderStatus;
 				currency: string;
 				received_amount_units: string;
+				created_at: number;
 				expires_at: number;
 				version: number;
 				code: string;
@@ -129,6 +133,16 @@ export async function recordPaymentTransaction(
 			"payment_transaction_changed",
 			409,
 			"A previously observed transaction changed amount",
+		);
+	}
+	if (
+		!existingPayment &&
+		!isTransactionTimestampEligible(transaction.timestamp, order.created_at)
+	) {
+		throw new DomainError(
+			"payment_transaction_mismatch",
+			422,
+			"Transaction predates the payment order",
 		);
 	}
 	const terminalOrder =

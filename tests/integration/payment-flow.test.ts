@@ -1139,6 +1139,162 @@ describe("D1 payment processing flow", () => {
 			)
 			.run();
 	});
+
+	it("rejects pre-order transactions in both direct accounting and scanned attribution", async () => {
+		const now = Date.now();
+		const target = "TPreOrder1111111111111111111111111";
+		await insertOrderWithSnapshot(db, {
+			id: "order-preorder",
+			externalOrderId: "merchant-preorder",
+			status: "pending",
+			target,
+			expiresAt: now + 900_000,
+			now,
+		});
+		await db
+			.prepare(
+				`INSERT INTO receiving_method_locks
+				 (id, receiving_method_id, asset_id, order_id, expected_amount_units,
+				  collision_key, expires_at, reusable_at, created_at)
+				 VALUES ('lock-preorder', 'asset-1', 'asset-1', 'order-preorder',
+				  '10000000', 'asset-1:asset-1:preorder', ?, ?, ?)`,
+			)
+			.bind(now + 900_000, now + 86_400_000, now)
+			.run();
+
+		const preOrderTx = transaction({
+			hash: "tx-preorder-old",
+			to: target,
+			amountUnits: 15_000_000n,
+			confirmations: 2,
+			timestamp: new Date(now - 60_001),
+		});
+		await expect(
+			recordPaymentTransaction(env, "order-preorder", preOrderTx),
+		).rejects.toMatchObject({
+			code: "payment_transaction_mismatch",
+			status: 422,
+		});
+
+		const scanResult = await processScannedTransactions(env, "order-preorder", [
+			preOrderTx,
+		]);
+		expect(scanResult).toEqual({
+			skippedPreviouslyAttributed: 0,
+			skippedAmbiguous: 1,
+		});
+		await expect(
+			db
+				.prepare(
+					`SELECT o.status, o.received_amount_units,
+					 (SELECT COUNT(*) FROM order_payments WHERE order_id = o.id) AS payments
+					 FROM orders o WHERE o.id = 'order-preorder'`,
+				)
+				.first(),
+		).resolves.toEqual({
+			status: "pending",
+			received_amount_units: "0",
+			payments: 0,
+		});
+
+		const validSkewTx = transaction({
+			hash: "tx-preorder-skew-ok",
+			to: target,
+			amountUnits: 10_000_000n,
+			confirmations: 2,
+			timestamp: new Date(now - 60_000),
+		});
+		await expect(
+			processScannedTransactions(env, "order-preorder", [validSkewTx]),
+		).resolves.toEqual({
+			skippedPreviouslyAttributed: 0,
+			skippedAmbiguous: 0,
+		});
+		await expect(
+			db
+				.prepare(
+					"SELECT status, received_amount_units FROM orders WHERE id = 'order-preorder'",
+				)
+				.first(),
+		).resolves.toEqual({
+			status: "paid",
+			received_amount_units: "10000000",
+		});
+	});
+
+	it("does not allow preferredOrderId to bypass immediate-release expiry or late bounds", async () => {
+		const now = Date.now();
+		const target = "TPreferredWindow111111111111111111";
+		await insertOrderWithSnapshot(db, {
+			id: "order-window-expired",
+			externalOrderId: "merchant-window-expired",
+			status: "expired",
+			target,
+			expiresAt: now - 60_000,
+			expectedAmountUnits: "10000000",
+			version: 1,
+			now: now - 960_000,
+		});
+		await insertOrderWithSnapshot(db, {
+			id: "order-window-active",
+			externalOrderId: "merchant-window-active",
+			status: "pending",
+			target,
+			expiresAt: now + 900_000,
+			expectedAmountUnits: "12000000",
+			now,
+		});
+		await db
+			.prepare(
+				"INSERT INTO system_settings (key, value, is_secret, created_at, updated_at) VALUES ('orders.immediate_release_mode', 'true', 0, 0, 0)",
+			)
+			.run();
+		try {
+			// A partial transfer during the active order's window must attribute to
+			// the active order rather than letting the expired preferredOrderId
+			// inject itself into active candidates.
+			await expect(
+				processScannedTransactions(env, "order-window-expired", [
+					transaction({
+						hash: "tx-window-active-partial",
+						to: target,
+						amountUnits: 5_000_000n,
+						confirmations: 2,
+						timestamp: new Date(now + 10_000),
+					}),
+				]),
+			).resolves.toEqual({
+				skippedPreviouslyAttributed: 1,
+				skippedAmbiguous: 0,
+			});
+			await expect(
+				db
+					.prepare(
+						"SELECT id, status, received_amount_units FROM orders WHERE id IN ('order-window-active', 'order-window-expired') ORDER BY id",
+					)
+					.all(),
+			).resolves.toMatchObject({
+				results: [
+					{
+						id: "order-window-active",
+						status: "partially_paid",
+						received_amount_units: "5000000",
+					},
+					{
+						id: "order-window-expired",
+						status: "expired",
+						received_amount_units: "0",
+					},
+				],
+			});
+		} finally {
+			await db
+				.prepare(
+					"DELETE FROM system_settings WHERE key = 'orders.immediate_release_mode'",
+				)
+				.run();
+		}
+	});
 });
 
 function transaction(
@@ -1155,7 +1311,7 @@ function transaction(
 		blockNumber: 100n,
 		blockHash: "canonical",
 		confirmations: 1,
-		timestamp: new Date("2026-07-12T00:00:00Z"),
+		timestamp: new Date(),
 		success: true,
 		...overrides,
 	};

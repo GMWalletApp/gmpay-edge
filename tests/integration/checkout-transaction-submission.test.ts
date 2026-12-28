@@ -233,6 +233,165 @@ describe("checkout transaction submission", () => {
 			d1Batch: 0,
 		});
 	});
+
+	it("rejects pre-order historical transactions even as the only preferred candidate", async () => {
+		const orderCreatedAt = await resetOrder(db);
+		await db
+			.prepare(
+				`INSERT OR REPLACE INTO receiving_method_locks
+				 (id, receiving_method_id, asset_id, order_id, expected_amount_units,
+				  collision_key, expires_at, reusable_at, created_at)
+				 VALUES ('lock-checkout-replay', 'checkout-method', 'checkout-asset', ?,
+				  '10000000', 'checkout-method:checkout-asset:10000000', ?, ?, ?)`,
+			)
+			.bind(
+				orderId,
+				orderCreatedAt + 900_000,
+				orderCreatedAt + 86_400_000,
+				orderCreatedAt,
+			)
+			.run();
+		try {
+			for (const [hash, amountUnits] of [
+				["checkout-historical-exact", 10_000_000n],
+				["checkout-historical-overpay", 25_000_000n],
+			] as const) {
+				const adapter = fakeAdapter(
+					transaction({
+						hash,
+						amountUnits,
+						timestamp: new Date(orderCreatedAt - 60_001),
+					}),
+				);
+				await expect(
+					submitCheckoutTransaction(
+						env,
+						{ orderId, transactionHash: hash },
+						async () => [{ adapter }],
+					),
+				).resolves.toEqual({ status: "mismatch" });
+			}
+			const state = await db
+				.prepare(
+					`SELECT o.status, o.received_amount_units,
+					 (SELECT COUNT(*) FROM order_payments WHERE order_id = o.id) AS payments
+					 FROM orders o WHERE o.id = ?`,
+				)
+				.bind(orderId)
+				.first<{
+					status: string;
+					received_amount_units: string;
+					payments: number;
+				}>();
+			expect(state).toEqual({
+				status: "pending",
+				received_amount_units: "0",
+				payments: 0,
+			});
+		} finally {
+			await db
+				.prepare(
+					"DELETE FROM receiving_method_locks WHERE id = 'lock-checkout-replay'",
+				)
+				.run();
+		}
+	});
+
+	it("accepts a transaction within the 60-second clock-skew tolerance", async () => {
+		const orderCreatedAt = await resetOrder(db);
+		const adapter = fakeAdapter(
+			transaction({
+				hash: "checkout-clock-skew-ok",
+				timestamp: new Date(orderCreatedAt - 60_000),
+			}),
+		);
+		await expect(
+			submitCheckoutTransaction(
+				env,
+				{ orderId, transactionHash: "checkout-clock-skew-ok" },
+				async () => [{ adapter }],
+			),
+		).resolves.toEqual({
+			status: "accepted",
+			orderStatus: "paid",
+			transactionId: "tron:checkout-clock-skew-ok:0",
+		});
+	});
+
+	it("rejects replaying a transaction already attributed to another order", async () => {
+		const orderCreatedAt = await resetOrder(db);
+		const secondOrderId = "26071306234512345679";
+		const sharedTx = transaction({
+			hash: "checkout-attributed-elsewhere",
+			timestamp: new Date(orderCreatedAt),
+		});
+		const adapter = fakeAdapter(sharedTx);
+		await expect(
+			submitCheckoutTransaction(
+				env,
+				{ orderId, transactionHash: sharedTx.hash },
+				async () => [{ adapter }],
+			),
+		).resolves.toEqual({
+			status: "accepted",
+			orderStatus: "paid",
+			transactionId: `tron:${sharedTx.hash}:0`,
+		});
+
+		const laterCreatedAt = orderCreatedAt + 10_000;
+		await db.batch([
+			db
+				.prepare(
+					`INSERT INTO orders
+					 (id, external_order_id, status, amount_minor, currency, currency_decimals,
+					  payment_asset_id, received_amount_units, expires_at, version, created_at, updated_at)
+					 VALUES (?, 'checkout-manual-2', 'pending', '1000', 'USD', 2,
+					  'checkout-asset', '0', ?, 0, ?, ?)`,
+				)
+				.bind(
+					secondOrderId,
+					laterCreatedAt + 900_000,
+					laterCreatedAt,
+					laterCreatedAt,
+				),
+			db
+				.prepare(
+					`INSERT INTO order_payment_snapshots
+					 (order_id, receiving_method_id, receiving_method_name, rail_code, rail_kind,
+					  asset_id, asset_code, decimals, target_value, connection_id,
+					  adapter, required_confirmations, expected_amount_units, created_at)
+					 VALUES (?, 'checkout-method', 'Primary USDT', 'tron', 'chain',
+					  'checkout-asset', 'USDT', 6, ?, 'checkout-connection',
+					  'tron', 2, '10000000', ?)`,
+				)
+				.bind(secondOrderId, receivingAddress, laterCreatedAt),
+		]);
+
+		await expect(
+			submitCheckoutTransaction(
+				env,
+				{ orderId: secondOrderId, transactionHash: sharedTx.hash },
+				async () => [{ adapter }],
+			),
+		).resolves.toEqual({ status: "mismatch" });
+		const secondState = await db
+			.prepare(
+				`SELECT o.status, o.received_amount_units,
+				 (SELECT COUNT(*) FROM order_payments WHERE order_id = o.id) AS payments
+				 FROM orders o WHERE o.id = ?`,
+			)
+			.bind(secondOrderId)
+			.first<{
+				status: string;
+				received_amount_units: string;
+				payments: number;
+			}>();
+		expect(secondState).toEqual({
+			status: "pending",
+			received_amount_units: "0",
+			payments: 0,
+		});
+	});
 });
 
 function fakeAdapter(
@@ -344,8 +503,9 @@ async function resetOrder(db: D1Database) {
 		db.prepare("DELETE FROM blockchain_transactions"),
 		db
 			.prepare(
-				"UPDATE orders SET status = 'pending', received_amount_units = '0', paid_at = NULL, version = 0, expires_at = ?, updated_at = ? WHERE id = ?",
+				"UPDATE orders SET status = 'pending', received_amount_units = '0', paid_at = NULL, version = 0, expires_at = ?, created_at = ?, updated_at = ? WHERE id = ?",
 			)
-			.bind(now + 900_000, now, orderId),
+			.bind(now + 900_000, now, now, orderId),
 	]);
+	return now;
 }
