@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TronAdapter } from "#/integrations/chains/tron";
 import nowBlockFixture from "../../fixtures/chains/tron-now-block.json";
+import trxTransactionByIdFixture from "../../fixtures/chains/tron-transaction-by-id.json";
 import transactionInfoFixture from "../../fixtures/chains/tron-transaction-info.json";
 import eventFixture from "../../fixtures/chains/tron-transfer-event.json";
 import { MockTronAdapter } from "../../fixtures/mock-tron-adapter";
@@ -187,11 +188,13 @@ describe("TRON adapters", () => {
 	it("returns null for a TRX lookup of a non-transfer transaction", async () => {
 		tronGrid({
 			head: 100,
-			info: { id: "contract-call", blockNumber: 90 },
+			info: {
+				id: "contract-call",
+				blockNumber: 90,
+				blockTimeStamp: 1_700_000_000_000,
+			},
 			transaction: {
 				txID: "contract-call",
-				blockNumber: 90,
-				block_timestamp: 1_700_000_000_000,
 				ret: [{ contractRet: "SUCCESS" }],
 				raw_data: {
 					contract: [
@@ -211,6 +214,146 @@ describe("TRON adapters", () => {
 		await expect(
 			adapter().getTransaction("contract-call", { address, assetCode: "TRX" }),
 		).resolves.toBeNull();
+	});
+	it("resolves native TRX lookups using block metadata from gettransactioninfobyid", async () => {
+		expect("blockNumber" in trxTransactionByIdFixture).toBe(false);
+		expect("block_timestamp" in trxTransactionByIdFixture).toBe(false);
+		tronGrid({
+			head: 100,
+			info: {
+				id: trxTransactionByIdFixture.txID,
+				blockNumber: 90,
+				blockTimeStamp: 1_700_000_003_000,
+				receipt: { net_usage: 268 },
+			},
+			transaction: trxTransactionByIdFixture,
+			blockId: (number) => `canonical-${number}`,
+		});
+		const instance = adapter();
+		const transaction = await instance.getTransaction(
+			trxTransactionByIdFixture.txID,
+			{ address, assetCode: "TRX" },
+		);
+		expect(transaction).toEqual({
+			network: "tron",
+			hash: trxTransactionByIdFixture.txID,
+			eventIndex: 0,
+			from: zeroAddress,
+			to: address,
+			assetCode: "TRX",
+			amountUnits: 2_500_000n,
+			blockNumber: 90n,
+			blockHash: "canonical-90",
+			confirmations: 11,
+			timestamp: new Date(1_700_000_003_000),
+			success: true,
+			canonical: true,
+		});
+		expect(
+			transaction !== null &&
+				instance.validatePayment(
+					transaction,
+					{ address, expiresAt: new Date(1_700_000_600_000) },
+					"TRX",
+				),
+		).toBe(true);
+	});
+	it("returns null for native TRX lookups when transaction info omits required block metadata", async () => {
+		const incompleteInfos = [
+			{ blockNumber: 90, blockTimeStamp: 1_700_000_003_000 },
+			{ id: trxTransactionByIdFixture.txID, blockTimeStamp: 1_700_000_003_000 },
+			{ id: trxTransactionByIdFixture.txID, blockNumber: 90 },
+			{
+				id: trxTransactionByIdFixture.txID,
+				blockNumber: 90,
+				blockTimeStamp: 0,
+			},
+		];
+		for (const info of incompleteInfos) {
+			const fetchMock = tronGrid({
+				head: 100,
+				info,
+				transaction: trxTransactionByIdFixture,
+			});
+			await expect(
+				adapter().getTransaction(trxTransactionByIdFixture.txID, {
+					address,
+					assetCode: "TRX",
+				}),
+			).resolves.toBeNull();
+			expect(
+				requestedUrls(fetchMock).some((url) =>
+					url.endsWith("/wallet/gettransactionbyid"),
+				),
+			).toBe(false);
+		}
+	});
+	it("marks native TRX transactions with empty, missing, or non-SUCCESS ret as unsuccessful", async () => {
+		const { ret: _omittedRet, ...withoutRet } = trxTransactionByIdFixture;
+		const variants: Array<Record<string, unknown>> = [
+			{ ...trxTransactionByIdFixture, ret: [] },
+			withoutRet,
+			{ ...trxTransactionByIdFixture, ret: [{ contractRet: "REVERT" }] },
+			{
+				...trxTransactionByIdFixture,
+				ret: [{ contractRet: "SUCCESS" }, { contractRet: "OUT_OF_ENERGY" }],
+			},
+			{ ...trxTransactionByIdFixture, ret: [{}] },
+		];
+		const target = { address, expiresAt: new Date(1_700_000_600_000) };
+		const instance = adapter();
+		for (const variant of variants) {
+			tronGrid({
+				head: 100,
+				info: {
+					id: trxTransactionByIdFixture.txID,
+					blockNumber: 90,
+					blockTimeStamp: 1_700_000_003_000,
+					receipt: { net_usage: 268 },
+				},
+				transaction: variant,
+			});
+			const direct = await instance.getTransaction(
+				trxTransactionByIdFixture.txID,
+				{ address, assetCode: "TRX" },
+			);
+			expect(direct).toMatchObject({
+				hash: trxTransactionByIdFixture.txID,
+				assetCode: "TRX",
+				success: false,
+			});
+			expect(
+				direct !== null && instance.validatePayment(direct, target, "TRX"),
+			).toBe(false);
+
+			tronGrid({
+				head: 100,
+				pages: [
+					{
+						data: [
+							{
+								...variant,
+								blockNumber: 90,
+								block_timestamp: 1_700_000_003_000,
+							},
+						],
+					},
+				],
+			});
+			const [scanned] = await instance.findTransactions({
+				address,
+				assetCode: "TRX",
+			});
+			expect(scanned).toMatchObject({
+				hash: trxTransactionByIdFixture.txID,
+				assetCode: "TRX",
+				success: false,
+			});
+			expect(
+				scanned !== undefined &&
+					instance.validatePayment(scanned, target, "TRX"),
+			).toBe(false);
+		}
 	});
 	it("follows TronGrid fingerprints without dropping later pages", async () => {
 		const info = vi.spyOn(console, "info").mockImplementation(() => undefined);

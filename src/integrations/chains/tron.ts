@@ -93,11 +93,9 @@ const transferValueSchema = z.object({
 	owner_address: tronAddressSchema,
 	to_address: tronAddressSchema,
 });
-const trxTransactionSchema = z.object({
+const trxTransactionBodySchema = z.object({
 	txID: z.string(),
-	blockNumber: z.number(),
-	block_timestamp: z.number(),
-	ret: z.array(z.object({ contractRet: z.string() })).default([]),
+	ret: z.array(z.object({ contractRet: z.string().optional() })).default([]),
 	raw_data: z.object({
 		contract: z.array(
 			z.object({
@@ -107,9 +105,14 @@ const trxTransactionSchema = z.object({
 		),
 	}),
 });
+const trxHistoryTransactionSchema = trxTransactionBodySchema.extend({
+	blockNumber: z.number(),
+	block_timestamp: z.number(),
+});
 const transactionInfoSchema = z.looseObject({
 	id: z.string().optional(),
 	blockNumber: z.number().optional(),
+	blockTimeStamp: z.number().optional(),
 	receipt: z.looseObject({ result: z.string().optional() }).optional(),
 });
 const nowBlockSchema = z.object({
@@ -189,12 +192,12 @@ export class TronAdapter implements PaymentAdapter<TronConfig> {
 				? this.token(lookup.assetCode)
 				: this.firstToken();
 		if (!wantsNative && lookup?.assetCode && !token) return null;
-		const blockHash = await this.blockHash(
-			parsedInfo.blockNumber,
-			deadlineAt,
-			counters,
-		);
 		if (token) {
+			const blockHash = await this.blockHash(
+				parsedInfo.blockNumber,
+				deadlineAt,
+				counters,
+			);
 			const [event] = this.matchingTokenEvents(
 				await this.transferEvents(hash, deadlineAt, counters),
 				token,
@@ -213,7 +216,14 @@ export class TronAdapter implements PaymentAdapter<TronConfig> {
 					)
 				: null;
 		}
-		const raw = trxTransactionSchema.safeParse(
+		if (parsedInfo.blockTimeStamp == null || parsedInfo.blockTimeStamp <= 0)
+			return null;
+		const blockHash = await this.blockHash(
+			parsedInfo.blockNumber,
+			deadlineAt,
+			counters,
+		);
+		const raw = trxTransactionBodySchema.safeParse(
 			await this.request(
 				"/wallet/gettransactionbyid",
 				{ method: "POST", body: JSON.stringify({ value: hash }) },
@@ -222,7 +232,16 @@ export class TronAdapter implements PaymentAdapter<TronConfig> {
 			),
 		);
 		return raw.success
-			? this.normalizeTrx(raw.data, current, blockHash, lookup?.address)
+			? this.normalizeTrx(
+					raw.data,
+					{
+						blockNumber: parsedInfo.blockNumber,
+						blockTimestampMs: parsedInfo.blockTimeStamp,
+						blockHash,
+					},
+					current,
+					lookup?.address,
+				)
 			: null;
 	}
 	async findTransactions(
@@ -283,7 +302,7 @@ export class TronAdapter implements PaymentAdapter<TronConfig> {
 			: (
 					await mapConcurrently(
 						history.rows
-							.map((row) => trxTransactionSchema.parse(row))
+							.map((row) => trxHistoryTransactionSchema.parse(row))
 							.filter((row) =>
 								withinBounds(row.blockNumber, row.block_timestamp, input),
 							),
@@ -291,8 +310,12 @@ export class TronAdapter implements PaymentAdapter<TronConfig> {
 						async (row) =>
 							this.normalizeTrx(
 								row,
+								{
+									blockNumber: row.blockNumber,
+									blockTimestampMs: row.block_timestamp,
+									blockHash: await blockHash(row.blockNumber),
+								},
 								current,
-								await blockHash(row.blockNumber),
 								input.address,
 							),
 					)
@@ -575,9 +598,13 @@ export class TronAdapter implements PaymentAdapter<TronConfig> {
 		return readProviderJson(response);
 	}
 	private normalizeTrx(
-		row: z.infer<typeof trxTransactionSchema>,
+		row: z.infer<typeof trxTransactionBodySchema>,
+		block: {
+			blockNumber: number;
+			blockTimestampMs: number;
+			blockHash: string;
+		},
 		current: { number: number },
-		blockHash: string,
 		address?: string,
 	): NormalizedTransaction | null {
 		// Only TransferContract entries carry TRX; other contract types in the
@@ -595,11 +622,13 @@ export class TronAdapter implements PaymentAdapter<TronConfig> {
 			to: transfer.to_address,
 			assetCode: "TRX",
 			amountUnits: BigInt(transfer.amount),
-			blockNumber: BigInt(row.blockNumber),
-			blockHash,
-			confirmations: confirmations(current.number, row.blockNumber),
-			timestamp: new Date(row.block_timestamp),
-			success: row.ret.every((result) => result.contractRet === "SUCCESS"),
+			blockNumber: BigInt(block.blockNumber),
+			blockHash: block.blockHash,
+			confirmations: confirmations(current.number, block.blockNumber),
+			timestamp: new Date(block.blockTimestampMs),
+			success:
+				row.ret.length > 0 &&
+				row.ret.every((result) => result.contractRet === "SUCCESS"),
 			canonical: true,
 		};
 	}
