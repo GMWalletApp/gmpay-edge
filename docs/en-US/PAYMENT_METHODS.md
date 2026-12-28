@@ -340,6 +340,16 @@ The RPC node URL is used as the GraphQL indexer endpoint. The adapter scans succ
 
 The adapter discovers token accounts owned by the receiving wallet, scans signatures, parses SPL transfers, and requires finalized commitment by default. Production traffic should use a dedicated RPC provider; the built-in HTTPS template starts enabled for evaluation but does not expose Solana at checkout without a healthy connection and an enabled receiving method.
 
+### Nano
+
+- Adapter: `nano`
+- Default RPC: none; add an HTTPS RPC connection to a Nano node you run or trust
+- Receiving target: a `nano_` (or legacy `xrb_`) account; the Blake2b checksum is verified and the address is stored in its `nano_` form
+- Seeded native asset: XNO, 30 decimals (1 XNO = 10^30 raw)
+- Seeded tokens: none
+
+The rail is inert until an operator adds a connection and a receiving method, and no XNO rate snapshot is seeded, so XNO checkout also needs an XNO/USDT row on the crypto rates page; without one the order is refused with `exchange_rate_not_found`. The adapter reads the receiving account's `receivable` blocks and its `account_history` (raw, bounded below by the order's creation time), then loads every candidate with `blocks_info`. Only a state `send` block whose `link_as_account` is the order's account counts; its amount in raw is the payment amount, and it is confirmed once the node reports `confirmed: true`. The send block hash is the transaction identity whether or not the merchant wallet has already received it, so the unique chain-event and order-payment indexes reject the same block for a second order after a restart. Nano has no reorganizations and no tokens; the adapter never signs or holds a key.
+
 ## Exchanges and digital wallets
 
 ### Binance

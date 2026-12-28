@@ -9,6 +9,7 @@ export type Network =
 	| "ton"
 	| "aptos"
 	| "solana"
+	| "nano"
 	| "binance"
 	| "okx"
 	| "okpay";
