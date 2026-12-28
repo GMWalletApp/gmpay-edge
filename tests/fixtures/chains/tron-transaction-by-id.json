@@ -1,0 +1,27 @@
+{
+	"ret": [{ "contractRet": "SUCCESS" }],
+	"signature": [
+		"6c1f2e3d4c5b6a79887766554433221100ffeeddccbbaa99887766554433221100112233445566778899aabbccddeeff00112233445566778899aabbccddeeff1b"
+	],
+	"txID": "native-trx-hash",
+	"raw_data": {
+		"contract": [
+			{
+				"parameter": {
+					"value": {
+						"amount": 2500000,
+						"owner_address": "410000000000000000000000000000000000000000",
+						"to_address": "41ea51342dabbb928ae1e576bd39eff8aaf070a8c6"
+					},
+					"type_url": "type.googleapis.com/protocol.TransferContract"
+				},
+				"type": "TransferContract"
+			}
+		],
+		"ref_block_bytes": "005a",
+		"ref_block_hash": "a1b2c3d4e5f60718",
+		"expiration": 1700000060000,
+		"timestamp": 1700000000000
+	},
+	"raw_data_hex": "0a02005a2208a1b2c3d4e5f60718"
+}
