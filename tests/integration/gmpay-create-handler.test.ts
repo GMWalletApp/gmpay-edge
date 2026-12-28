@@ -454,7 +454,7 @@ describe("GMPay create transaction HTTP handler", () => {
 					.prepare(
 						"SELECT SUM(count) AS failures FROM rate_limit_counters WHERE bucket_key = ?",
 					)
-					.bind(`api-key-auth-fail:${probePid}`)
+					.bind(`api-key-auth-fail:${probePid}:unknown`)
 					.first(),
 			).resolves.toEqual({ failures: AUTH_FAILURE_LIMIT });
 			await expect(
@@ -466,6 +466,105 @@ describe("GMPay create transaction HTTP handler", () => {
 			).resolves.toEqual({ count: 0 });
 		} finally {
 			warn.mockRestore();
+			await db
+				.prepare(
+					"DELETE FROM rate_limit_counters WHERE bucket_key LIKE 'api-key-auth-fail:%'",
+				)
+				.run();
+		}
+	});
+
+	it("isolates HTTP authentication failure rate limits by cf-connecting-ip", async () => {
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+		const attackerIp = "203.0.113.10";
+		const merchantIp = "198.51.100.20";
+		const createRequest = (
+			orderId: string,
+			clientIp: string,
+			signature?: string,
+		) => {
+			const parameters = {
+				pid,
+				order_id: orderId,
+				currency: "USD",
+				amount: "10.00",
+				notify_url: "https://merchant.example/notify",
+			};
+			return handleGmpayCreateRequest(
+				new Request(
+					"https://pay.example/payments/gmpay/v1/order/create-transaction",
+					{
+						method: "POST",
+						headers: {
+							"content-type": "application/json",
+							"cf-connecting-ip": clientIp,
+						},
+						body: JSON.stringify({
+							...parameters,
+							signature: signature ?? signGmpayParameters(parameters, secret),
+						}),
+					},
+				),
+				{ DB: db } as Env,
+			);
+		};
+		const queryRequest = (orderId: string, clientIp: string) => {
+			const parameters = { pid, order_id: orderId };
+			const url = new URL("https://pay.example/payments/gmpay/v1/order/query");
+			for (const [key, value] of Object.entries({
+				...parameters,
+				signature: signGmpayParameters(parameters, secret),
+			}))
+				url.searchParams.set(key, value);
+			return handleGmpayQueryRequest(
+				new Request(url, { headers: { "cf-connecting-ip": clientIp } }),
+				{ DB: db } as Env,
+			);
+		};
+		try {
+			for (let attempt = 1; attempt <= AUTH_FAILURE_LIMIT; attempt++) {
+				expect(
+					(
+						await createRequest(
+							`ORDER-ISOLATION-FAIL-${attempt}`,
+							attackerIp,
+							"0".repeat(64),
+						)
+					).status,
+				).toBe(401);
+			}
+
+			const blockedCreate = await createRequest(
+				"ORDER-ISOLATION-BLOCKED",
+				attackerIp,
+			);
+			expect(blockedCreate.status).toBe(429);
+			expect(await blockedCreate.json()).toMatchObject({ status_code: 429 });
+
+			const merchantCreate = await createRequest(
+				"ORDER-ISOLATION-ALLOWED",
+				merchantIp,
+			);
+			expect(merchantCreate.status).toBe(200);
+
+			const blockedQuery = await queryRequest(
+				"ORDER-ISOLATION-ALLOWED",
+				attackerIp,
+			);
+			expect(blockedQuery.status).toBe(429);
+
+			const merchantQuery = await queryRequest(
+				"ORDER-ISOLATION-ALLOWED",
+				merchantIp,
+			);
+			expect(merchantQuery.status).toBe(200);
+		} finally {
+			warn.mockRestore();
+			await db
+				.prepare(
+					"DELETE FROM rate_limit_counters WHERE bucket_key LIKE 'api-key-auth-fail:%'",
+				)
+				.run();
 		}
 	});
 

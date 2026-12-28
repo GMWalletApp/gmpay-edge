@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+	type AuthenticationContext,
 	authenticateEpayParameters,
 	GmpayRateLimitError,
 } from "#/features/api-keys/server/gmpay-signature";
@@ -94,9 +95,9 @@ export function parseEpayInput(value: unknown) {
 export async function authenticateEpayInput(
 	db: D1Database,
 	input: EpayInput,
-	requestId?: string,
+	context?: AuthenticationContext,
 ) {
-	return authenticateEpayParameters(db, input, "orders:create", { requestId });
+	return authenticateEpayParameters(db, input, "orders:create", context);
 }
 
 export function toEpayOrderInput(input: EpayInput): CreateOrderInput {
@@ -157,11 +158,10 @@ export async function handleEpayCreateRequest(
 				400,
 				responseMode,
 			);
-		const principal = await authenticateEpayInput(
-			env.DB,
-			parsed.data,
+		const principal = await authenticateEpayInput(env.DB, parsed.data, {
 			requestId,
-		);
+			clientAddress: request.headers.get("cf-connecting-ip"),
+		});
 		if (!principal)
 			return epayErrorResponse(
 				gmpayError(requestId, 401, "signature verification failed"),
@@ -226,7 +226,10 @@ export async function handleEpayQueryRequest(
 			env.DB,
 			parsed.data,
 			"orders:read",
-			{ requestId },
+			{
+				requestId,
+				clientAddress: request.headers.get("cf-connecting-ip"),
+			},
 		);
 		if (!principal)
 			return epayJson(
