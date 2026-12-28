@@ -1,7 +1,10 @@
 import { createHash } from "node:crypto";
 import { Miniflare } from "miniflare";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { signEpayParameters } from "#/features/api-keys/server/gmpay-signature";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import {
+	AUTH_FAILURE_LIMIT,
+	signEpayParameters,
+} from "#/features/api-keys/server/gmpay-signature";
 import {
 	authenticateEpayInput,
 	handleEpayCreateRequest,
@@ -342,6 +345,92 @@ describe("EPay compatibility HTTP handler", () => {
 			apiKeyId: "key",
 			pid,
 		});
+	});
+
+	it("isolates EPay authentication failure limits by cf-connecting-ip", async () => {
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+		const attackerIp = "203.0.113.30";
+		const merchantIp = "198.51.100.40";
+		const createRequest = (
+			outTradeNo: string,
+			clientIp: string,
+			sign?: string,
+		) => {
+			const parameters = {
+				pid,
+				money: "15.00",
+				out_trade_no: outTradeNo,
+				notify_url: "https://merchant.example/epay-notify",
+				type: "alipay",
+			};
+			return handleEpayCreateRequest(
+				new Request(
+					"https://pay.example/payments/epay/v1/order/create-transaction/submit.php",
+					{
+						method: "POST",
+						headers: {
+							"content-type": "application/x-www-form-urlencoded",
+							"cf-connecting-ip": clientIp,
+						},
+						body: new URLSearchParams({
+							...parameters,
+							sign: sign ?? signEpayParameters(parameters, secret),
+							sign_type: "MD5",
+						}),
+					},
+				),
+				{ DB: db } as Env,
+			);
+		};
+		const queryRequest = (outTradeNo: string, clientIp: string) => {
+			const parameters = { act: "order", pid, out_trade_no: outTradeNo };
+			const query = new URLSearchParams({
+				...parameters,
+				sign: signEpayParameters(parameters, secret),
+				sign_type: "MD5",
+			});
+			return handleEpayQueryRequest(
+				new Request(
+					`https://pay.example/payments/epay/v1/order/create-transaction/api.php?${query}`,
+					{ headers: { "cf-connecting-ip": clientIp } },
+				),
+				{ DB: db } as Env,
+			);
+		};
+		try {
+			for (let attempt = 1; attempt <= AUTH_FAILURE_LIMIT; attempt++) {
+				expect(
+					(
+						await createRequest(
+							`EPAY-ISOLATION-FAIL-${attempt}`,
+							attackerIp,
+							"0".repeat(32),
+						)
+					).status,
+				).toBe(401);
+			}
+
+			expect(
+				(await createRequest("EPAY-ISOLATION-BLOCKED", attackerIp)).status,
+			).toBe(429);
+
+			expect(
+				(await createRequest("EPAY-ISOLATION-ALLOWED", merchantIp)).status,
+			).toBe(200);
+			expect(
+				(await queryRequest("EPAY-ISOLATION-ALLOWED", attackerIp)).status,
+			).toBe(429);
+			expect(
+				(await queryRequest("EPAY-ISOLATION-ALLOWED", merchantIp)).status,
+			).toBe(200);
+		} finally {
+			warn.mockRestore();
+			await db
+				.prepare(
+					"DELETE FROM rate_limit_counters WHERE bucket_key LIKE 'api-key-auth-fail:%'",
+				)
+				.run();
+		}
 	});
 
 	it("does not expose unknown database or provider failures", async () => {

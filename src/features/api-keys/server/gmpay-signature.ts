@@ -13,11 +13,16 @@ export class GmpayRateLimitError extends Error {}
 export class AmbiguousSignatureParametersError extends Error {}
 
 const LAST_USED_WRITE_INTERVAL_MS = 10 * 60_000;
-/** Failed authentications per submitted PID and minute before probes are refused. */
+/** Failed authentications per submitted PID, client address, and minute before probes are refused. */
 export const AUTH_FAILURE_LIMIT = 20;
 const AUTH_FAILURE_WINDOW_MS = 60_000;
+const UNKNOWN_CLIENT_ADDRESS = "unknown";
+const CLIENT_ADDRESS_PATTERN = /^[0-9A-Fa-f.:]{1,45}$/;
 
-type AuthenticationContext = { requestId?: string | null };
+export type AuthenticationContext = {
+	requestId?: string | null;
+	clientAddress?: string | null;
+};
 
 type CredentialRow = {
 	id: string;
@@ -156,9 +161,10 @@ async function authenticateParameters(
 		parameterValue(parameters, options.signatureField),
 	);
 	if (!(pid && signature)) return null;
+	const clientAddress = normalizeClientAddress(options.context?.clientAddress);
 	const now = Date.now();
 	const failureBucket = {
-		bucketKey: `api-key-auth-fail:${pid}`,
+		bucketKey: `api-key-auth-fail:${pid}:${clientAddress}`,
 		limit: AUTH_FAILURE_LIMIT,
 		windowMs: AUTH_FAILURE_WINDOW_MS,
 		now,
@@ -258,4 +264,11 @@ function normalizeValue(value: unknown) {
 	if (typeof value === "string") return value;
 	if (typeof value === "number" && Number.isFinite(value)) return String(value);
 	return "";
+}
+
+function normalizeClientAddress(value: string | null | undefined) {
+	const trimmed = value?.trim();
+	return trimmed && CLIENT_ADDRESS_PATTERN.test(trimmed)
+		? trimmed.toLowerCase()
+		: UNKNOWN_CLIENT_ADDRESS;
 }

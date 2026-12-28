@@ -126,7 +126,7 @@ describe("GMPay API authentication", () => {
 		const successBefore = await bucketCount(db, "api-key:key");
 		const failuresBefore = await bucketCount(
 			db,
-			"api-key-auth-fail:gmp_merchant",
+			"api-key-auth-fail:gmp_merchant:unknown",
 		);
 		try {
 			await expect(
@@ -144,6 +144,14 @@ describe("GMPay API authentication", () => {
 					"orders:create",
 				),
 			).resolves.toBeNull();
+			await expect(
+				authenticateGmpayParameters(
+					db,
+					{ ...input, signature: "f".repeat(64) },
+					"orders:create",
+					{ clientAddress: `203.0.113.%*${"a".repeat(60)}` },
+				),
+			).resolves.toBeNull();
 			expect(warn).toHaveBeenNthCalledWith(1, "merchant_auth_failed", {
 				pid: "gmp_merchant",
 				requestId: "auth-fail-1",
@@ -152,15 +160,17 @@ describe("GMPay API authentication", () => {
 				pid: "unknown-pid",
 				requestId: null,
 			});
-			expect(await bucketCount(db, "api-key-auth-fail:gmp_merchant")).toBe(
-				failuresBefore + 1,
-			);
-			expect(await bucketCount(db, "api-key-auth-fail:unknown-pid")).toBe(1);
+			expect(
+				await bucketCount(db, "api-key-auth-fail:gmp_merchant:unknown"),
+			).toBe(failuresBefore + 2);
+			expect(
+				await bucketCount(db, "api-key-auth-fail:unknown-pid:unknown"),
+			).toBe(1);
 			expect(await bucketCount(db, "api-key:key")).toBe(successBefore);
 
 			await db
 				.prepare(
-					"UPDATE rate_limit_counters SET count = ? WHERE bucket_key = 'api-key-auth-fail:gmp_merchant'",
+					"UPDATE rate_limit_counters SET count = ? WHERE bucket_key = 'api-key-auth-fail:gmp_merchant:unknown'",
 				)
 				.bind(AUTH_FAILURE_LIMIT)
 				.run();
@@ -171,6 +181,82 @@ describe("GMPay API authentication", () => {
 					"orders:create",
 				),
 			).rejects.toBeInstanceOf(GmpayRateLimitError);
+		} finally {
+			warn.mockRestore();
+			await db
+				.prepare(
+					"DELETE FROM rate_limit_counters WHERE bucket_key LIKE 'api-key-auth-fail:%'",
+				)
+				.run();
+		}
+	});
+
+	it("isolates authentication failure limits by client address for the same PID", async () => {
+		await db
+			.prepare("UPDATE api_keys SET revoked_at = NULL WHERE id = 'key'")
+			.run();
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+		const input = {
+			pid: "gmp_merchant",
+			order_id: "ORDER-IP-ISOLATION",
+			amount: "10.00",
+		};
+		const validSignature = signGmpayParameters(input, secret);
+		const sourceA = "203.0.113.10";
+		const sourceB = "198.51.100.20";
+		try {
+			for (let attempt = 0; attempt < AUTH_FAILURE_LIMIT; attempt++) {
+				await expect(
+					authenticateGmpayParameters(
+						db,
+						{ ...input, signature: "f".repeat(64) },
+						"orders:create",
+						{ clientAddress: sourceA },
+					),
+				).resolves.toBeNull();
+			}
+
+			await expect(
+				authenticateGmpayParameters(
+					db,
+					{ ...input, signature: validSignature },
+					"orders:create",
+					{ clientAddress: sourceA },
+				),
+			).rejects.toBeInstanceOf(GmpayRateLimitError);
+			await expect(
+				authenticateGmpayParameters(
+					db,
+					{ ...input, signature: "f".repeat(64) },
+					"orders:create",
+					{ clientAddress: sourceA },
+				),
+			).rejects.toBeInstanceOf(GmpayRateLimitError);
+
+			await expect(
+				authenticateGmpayParameters(
+					db,
+					{ ...input, signature: validSignature },
+					"orders:create",
+					{ clientAddress: sourceB },
+				),
+			).resolves.toMatchObject({ apiKeyId: "key", pid: "gmp_merchant" });
+
+			await expect(
+				authenticateGmpayParameters(
+					db,
+					{ ...input, signature: "f".repeat(64) },
+					"orders:create",
+					{ clientAddress: sourceB },
+				),
+			).resolves.toBeNull();
+
+			expect(
+				await bucketCount(db, `api-key-auth-fail:gmp_merchant:${sourceA}`),
+			).toBe(AUTH_FAILURE_LIMIT);
+			expect(
+				await bucketCount(db, `api-key-auth-fail:gmp_merchant:${sourceB}`),
+			).toBe(1);
 		} finally {
 			warn.mockRestore();
 			await db

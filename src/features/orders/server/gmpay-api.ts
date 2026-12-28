@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+	type AuthenticationContext,
 	authenticateGmpayParameters,
 	GmpayRateLimitError,
 } from "#/features/api-keys/server/gmpay-signature";
@@ -123,19 +124,17 @@ export function merchantParameterError(
 export async function authenticateGmpayCreate(
 	db: D1Database,
 	input: GmpayCreateInput,
-	requestId?: string,
+	context?: AuthenticationContext,
 ) {
-	return authenticateGmpayParameters(db, input, "orders:create", {
-		requestId,
-	});
+	return authenticateGmpayParameters(db, input, "orders:create", context);
 }
 
 export async function authenticateGmpayQuery(
 	db: D1Database,
 	input: z.infer<typeof gmpayQuerySchema>,
-	requestId?: string,
+	context?: AuthenticationContext,
 ) {
-	return authenticateGmpayParameters(db, input, "orders:read", { requestId });
+	return authenticateGmpayParameters(db, input, "orders:read", context);
 }
 
 export function gmpayCreateResponse(order: ApiOrder, requestId: string) {
@@ -236,11 +235,10 @@ export async function handleGmpayQueryRequest(
 				gmpayError(requestId, 10009, "invalid parameters"),
 				400,
 			);
-		const principal = await authenticateGmpayQuery(
-			env.DB,
-			parsed.data,
+		const principal = await authenticateGmpayQuery(env.DB, parsed.data, {
 			requestId,
-		);
+			clientAddress: request.headers.get("cf-connecting-ip"),
+		});
 		if (!principal)
 			return gatewayResponse(
 				gmpayError(requestId, 401, "signature verification failed"),
@@ -304,11 +302,10 @@ export async function handleGmpayCreateRequest(
 				400,
 			);
 		}
-		const principal = await authenticateGmpayCreate(
-			env.DB,
-			parsed.data,
+		const principal = await authenticateGmpayCreate(env.DB, parsed.data, {
 			requestId,
-		);
+			clientAddress: request.headers.get("cf-connecting-ip"),
+		});
 		if (!principal)
 			return gatewayResponse(
 				gmpayError(requestId, 401, "signature verification failed"),
