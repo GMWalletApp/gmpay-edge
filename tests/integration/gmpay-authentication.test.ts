@@ -204,6 +204,9 @@ describe("GMPay API authentication", () => {
 		const validSignature = signGmpayParameters(input, secret);
 		const sourceA = "203.0.113.10";
 		const sourceB = "198.51.100.20";
+		const pinnedNow = Math.floor(Date.now() / 60_000) * 60_000 + 30_000;
+		vi.useFakeTimers({ toFake: ["Date"] });
+		vi.setSystemTime(pinnedNow);
 		try {
 			for (let attempt = 0; attempt < AUTH_FAILURE_LIMIT; attempt++) {
 				await expect(
@@ -258,6 +261,7 @@ describe("GMPay API authentication", () => {
 				await bucketCount(db, `api-key-auth-fail:gmp_merchant:${sourceB}`),
 			).toBe(1);
 		} finally {
+			vi.useRealTimers();
 			warn.mockRestore();
 			await db
 				.prepare(
