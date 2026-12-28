@@ -14,6 +14,7 @@ import type {
 	NormalizedTransaction,
 	PaymentAdapter,
 } from "#/integrations/chains/types";
+import { DomainError } from "#/lib/domain-error";
 
 const transactionHashSchema = z
 	.string()
@@ -121,16 +122,25 @@ export async function submitCheckoutTransaction(
 		throw error;
 	}
 
-	const result = await recordPaymentTransaction(
-		env,
-		orderId,
-		matchedTransaction,
-		undefined,
-		reviewApproval ? { reviewApproval } : undefined,
-	);
-	return {
-		status: "accepted",
-		orderStatus: result.status,
-		transactionId: paymentTransactionId(matchedTransaction),
-	};
+	try {
+		const result = await recordPaymentTransaction(
+			env,
+			orderId,
+			matchedTransaction,
+			undefined,
+			reviewApproval ? { reviewApproval } : undefined,
+		);
+		return {
+			status: "accepted",
+			orderStatus: result.status,
+			transactionId: paymentTransactionId(matchedTransaction),
+		};
+	} catch (error) {
+		if (
+			error instanceof DomainError &&
+			error.code === "payment_transaction_mismatch"
+		)
+			return { status: "mismatch" };
+		throw error;
+	}
 }

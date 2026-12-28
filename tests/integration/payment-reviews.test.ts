@@ -513,6 +513,76 @@ describe("payment review flow", () => {
 			),
 		).resolves.toEqual({ status: "approved", orderStatus: "paid" });
 	});
+
+	it("rejects approving a review with a historical transaction predating the order", async () => {
+		const id = "26071306394512345682";
+		await cloneReviewOrder(db, id);
+		const orderRow = await db
+			.prepare("SELECT created_at FROM orders WHERE id = ?")
+			.bind(id)
+			.first<{ created_at: number }>();
+		if (!orderRow) throw new Error("Expected cloned order");
+		const review = await createPaymentReview(
+			{
+				orderId: id,
+				description: "Attempt to approve with pre-order transaction.",
+				transactionHash: "historical-review-tx",
+				evidence: pngEvidence(),
+			},
+			{ db, bucket },
+		);
+		const adapter = fakeAdapter();
+		await expect(
+			resolvePaymentReview(
+				env,
+				{
+					reviewId: review.id,
+					decision: "approve",
+					note: "Attempting approval with historical tx",
+				},
+				{
+					reviewerUserId: "reviewer",
+					adapterFactory: async () => [
+						{
+							adapter: {
+								...adapter,
+								getTransaction: async () => {
+									const tx = await adapter.getTransaction(
+										"historical-review-tx",
+									);
+									return tx
+										? {
+												...tx,
+												hash: "historical-review-tx",
+												timestamp: new Date(orderRow.created_at - 60_001),
+											}
+										: null;
+								},
+							},
+						},
+					],
+				},
+			),
+		).rejects.toMatchObject({
+			code: "payment_review_transaction_mismatch",
+			status: 409,
+		});
+		await expect(
+			db
+				.prepare(
+					`SELECT o.status AS order_status, pr.status AS review_status,
+					 (SELECT COUNT(*) FROM order_payments WHERE order_id = o.id) AS payments
+					 FROM orders o JOIN payment_reviews pr ON pr.order_id = o.id
+					 WHERE pr.id = ?`,
+				)
+				.bind(review.id)
+				.first(),
+		).resolves.toEqual({
+			order_status: "pending",
+			review_status: "pending",
+			payments: 0,
+		});
+	});
 });
 
 async function cloneReviewOrder(db: D1Database, id: string) {

@@ -743,6 +743,48 @@ describe("provider payment event consumer", () => {
 			).toEqual({ health_status: "healthy", last_error_code: null });
 		},
 	);
+
+	it("ignores a historical pre-order transfer without mutating order state", async () => {
+		await resetOrder(db);
+		await db
+			.prepare(
+				"UPDATE payment_ingresses SET mode = 'active', health_status = 'healthy', last_error_code = NULL WHERE id = ?",
+			)
+			.bind(sourceId)
+			.run();
+		const orderRow = await db
+			.prepare("SELECT created_at FROM orders WHERE id = 'order-provider'")
+			.first<{ created_at: number }>();
+		if (!orderRow) throw new Error("Expected seeded order");
+		mocks.createPaymentMethodAdapters.mockResolvedValue([
+			{
+				adapter: adapter((hash) => ({
+					...transaction(hash),
+					timestamp: new Date(orderRow.created_at - 60_001),
+				})),
+			},
+		]);
+		await insertEvent(db, "event-preorder", "tx-preorder");
+		const message = queueMessage("event-preorder");
+		await handlePaymentProviderEvent(message, { DB: db } as Env);
+
+		expect(message.ack).toHaveBeenCalledOnce();
+		expect(message.retry).not.toHaveBeenCalled();
+		expect(await providerState(db, "event-preorder")).toEqual({
+			event_status: "ignored",
+			last_error_code: "payment_attribution_not_found",
+			order_status: "pending",
+			payments: 0,
+		});
+		await expect(
+			db
+				.prepare(
+					"SELECT health_status, last_error_code FROM payment_ingresses WHERE id = ?",
+				)
+				.bind(sourceId)
+				.first(),
+		).resolves.toEqual({ health_status: "healthy", last_error_code: null });
+	});
 });
 
 function adapter(

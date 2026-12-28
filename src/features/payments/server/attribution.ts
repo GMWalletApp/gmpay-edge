@@ -44,6 +44,24 @@ export class PaymentAttributionNotFoundError extends DomainError {
 }
 
 /**
+ * Maximum clock skew tolerated between an order's creation timestamp and an
+ * on-chain block timestamp so legitimately immediate payments succeed while
+ * pre-order historical transactions cannot be replayed against newer orders.
+ */
+export const paymentTimestampSkewToleranceMs = 60_000;
+
+export function isTransactionTimestampEligible(
+	transactionTimestamp: Date,
+	orderCreatedAtMs: number,
+): boolean {
+	const observedAtMs = transactionTimestamp.getTime();
+	return (
+		Number.isFinite(observedAtMs) &&
+		observedAtMs >= orderCreatedAtMs - paymentTimestampSkewToleranceMs
+	);
+}
+
+/**
  * Resolves a chain transfer before accounting so concurrent orders sharing one
  * receiving address cannot race to claim it. The persisted transaction owner is
  * authoritative; otherwise an exact remaining balance must be unique whenever
@@ -62,6 +80,11 @@ export async function resolvePaymentTransactionOrder(
 		.first<{ order_id: string }>();
 	if (existing) return { orderId: existing.order_id, alreadyAttributed: true };
 
+	const observedAt = transaction.timestamp.getTime();
+	if (!Number.isFinite(observedAt) || transaction.amountUnits <= 0n)
+		throw new PaymentAttributionNotFoundError();
+	const maxCreatedAt = observedAt + paymentTimestampSkewToleranceMs;
+
 	const targetPredicate = caseInsensitiveAddressNetworks.has(
 		transaction.network,
 	)
@@ -70,7 +93,6 @@ export async function resolvePaymentTransactionOrder(
 	const targetIndex = caseInsensitiveAddressNetworks.has(transaction.network)
 		? "order_payment_snapshots_target_nocase_idx"
 		: "order_payment_snapshots_target_idx";
-	const observedAt = transaction.timestamp.getTime();
 	const active = await db
 		.prepare(
 			`SELECT DISTINCT o.id AS order_id, o.received_amount_units,
@@ -83,15 +105,16 @@ export async function resolvePaymentTransactionOrder(
 			 AND lock.asset_id = ops.asset_id
 			 WHERE ops.rail_code = ? AND ops.asset_code = ?
 			 AND ${targetPredicate}
+			 AND o.created_at <= ?
 			 AND o.status IN (
 			  'pending','confirming','partially_paid','paid','overpaid','expired','cancelled'
 			 )
 			 AND (
 			  (${immediateReleaseModeSql} = 0
-			   AND lock.collision_key IS NOT NULL)
+			   AND (lock.collision_key IS NOT NULL
+			    OR (o.id = ? AND o.expires_at >= ?)))
 			  OR (${immediateReleaseModeSql} = 1
-			   AND o.created_at <= ? AND o.expires_at >= ?)
-			  OR o.id = ?
+			   AND o.expires_at >= ?)
 			 )
 			 LIMIT 101`,
 		)
@@ -99,9 +122,10 @@ export async function resolvePaymentTransactionOrder(
 			transaction.network,
 			transaction.assetCode,
 			transaction.to,
-			observedAt,
-			observedAt,
+			maxCreatedAt,
 			preferredOrderId ?? "",
+			observedAt,
+			observedAt,
 		)
 		.all<AttributionCandidate>();
 	// Immediate release keeps no lock after expiry, so a transfer observed after
@@ -117,21 +141,23 @@ export async function resolvePaymentTransactionOrder(
 					 JOIN orders o ON o.id = ops.order_id
 					 WHERE ops.rail_code = ? AND ops.asset_code = ?
 					 AND ${targetPredicate}
-					 AND ${immediateReleaseModeSql} = 1
+					 AND o.created_at <= ?
 					 AND o.status IN ('expired','cancelled')
-					 AND o.created_at <= ? AND o.expires_at < ?
+					 AND o.expires_at < ?
 					 AND o.expires_at >= ? - COALESCE(
 					  (SELECT json_extract(value, '$') FROM system_settings
 					   WHERE key = 'payments.reorg_monitor_ms'), 86400000)
+					 AND (${immediateReleaseModeSql} = 1 OR o.id = ?)
 					 LIMIT 101`,
 				)
 				.bind(
 					transaction.network,
 					transaction.assetCode,
 					transaction.to,
+					maxCreatedAt,
 					observedAt,
 					observedAt,
-					observedAt,
+					preferredOrderId ?? "",
 				)
 				.all<AttributionCandidate>();
 	if (candidates.results.length === 101)
