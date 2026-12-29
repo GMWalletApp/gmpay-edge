@@ -72,7 +72,7 @@ describe("checkout payment option panel", () => {
 		await act(async () => details?.querySelector("summary")?.click());
 		const link = details?.querySelector("a");
 		expect(link?.href).toBe(
-			"https://www.bitpont.com/bridge/ethereum/usdc/base/usdc/",
+			"https://www.bitpont.com/bridge/ethereum/usdc/base/usdc/#bridgeTicket",
 		);
 		expect(link?.target).toBe("_blank");
 		expect(link?.rel).toBe("noopener noreferrer");
