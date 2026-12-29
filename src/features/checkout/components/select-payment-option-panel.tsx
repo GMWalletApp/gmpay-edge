@@ -245,7 +245,7 @@ function fundingOptions(selected: Option, options: Option[]) {
 			hint: m.checkout_base_bridge_hint(),
 			links: [
 				{
-					href: "https://www.bitpont.com/bridge/ethereum/usdc/base/usdc/",
+					href: "https://www.bitpont.com/bridge/ethereum/usdc/base/usdc/#bridgeTicket",
 					label: m.checkout_review_base_bridge(),
 				},
 			],
