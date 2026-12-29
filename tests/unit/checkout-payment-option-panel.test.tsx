@@ -101,6 +101,78 @@ describe("checkout payment option panel", () => {
 		expect(container?.querySelector("details")).toBeNull();
 	});
 
+	it("keeps the Solana USDC funding links static and separate from checkout", async () => {
+		const onConfirm = vi.fn();
+		const usdc = solanaUsdc();
+		await renderPanel([usdc], onConfirm);
+		const details = container?.querySelector("details");
+		expect(details?.open).toBe(false);
+		await act(async () => details?.querySelector("summary")?.click());
+		const links = [...(details?.querySelectorAll("a") ?? [])];
+		expect(links.map((a) => a.href)).toEqual([
+			"https://www.bitpont.com/swap/sol/usdc/#swap-workspace",
+			"https://www.bitpont.com/bridge/evm-56/usdt/solana/usdc/#bridgeTicket",
+			"https://www.bitpont.com/bridge/evm-56/usdc/solana/usdc/#bridgeTicket",
+		]);
+		for (const link of links) {
+			expect(link.target).toBe("_blank");
+			expect(link.rel).toBe("noopener noreferrer");
+			expect(link.getAttribute("referrerpolicy")).toBe("no-referrer");
+		}
+		expect(onConfirm).not.toHaveBeenCalled();
+		await click("Confirm");
+		expect(onConfirm).toHaveBeenCalledExactlyOnceWith(usdc);
+		await renderPanel([
+			{ ...usdc, network: "base", paymentMethodId: "base-usdc" },
+		]);
+		expect(container?.querySelector("details")?.open).toBe(false);
+	});
+
+	it("omits each directly payable source and hides the panel when none remain", async () => {
+		const usdc = solanaUsdc();
+		const sol = { ...usdc, asset: "SOL", paymentMethodId: "solana-sol" };
+		const usdt = {
+			...option("chain", "BSC"),
+			paymentMethodId: "bsc-usdt",
+			receivingMethodId: "bsc",
+		};
+		const bscUsdc = { ...usdt, asset: "USDC", paymentMethodId: "bsc-usdc" };
+		await renderPanel([usdc, usdt]);
+		expect(container?.querySelectorAll("details a")).toHaveLength(2);
+		expect(container?.querySelector('a[href*="/usdt/"]')).toBeNull();
+		await renderPanel([usdc, usdt, sol]);
+		expect(container?.querySelectorAll("details a")).toHaveLength(1);
+		expect(
+			container?.querySelector("details a")?.getAttribute("href"),
+		).toContain("/evm-56/usdc/");
+		await renderPanel([usdc, usdt, sol, bscUsdc]);
+		expect(container?.querySelector("details")).toBeNull();
+	});
+
+	it("rejects a mismatched or already selected Solana method", async () => {
+		const usdc = solanaUsdc();
+		for (const other of [
+			{ ...usdc, current: true },
+			{ ...usdc, network: "ethereum" },
+			{ ...usdc, asset: "USDT" },
+			{ ...usdc, paymentMethodId: "custom-usdc" },
+			{ ...usdc, railKind: "exchange" as const },
+		]) {
+			await renderPanel([other]);
+			expect(container?.querySelector("details")).toBeNull();
+		}
+	});
+
+	function solanaUsdc(): Option {
+		return {
+			...option("chain", "Solana"),
+			network: "solana",
+			networkName: "Solana",
+			paymentMethodId: "solana-usdc",
+			asset: "USDC",
+		};
+	}
+
 	async function click(label: string) {
 		const button = [...(container?.querySelectorAll("button") ?? [])].find(
 			(candidate) => candidate.textContent === label,
