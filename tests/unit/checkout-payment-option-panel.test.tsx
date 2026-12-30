@@ -70,12 +70,18 @@ describe("checkout payment option panel", () => {
 		const details = container?.querySelector("details");
 		expect(details?.open).toBe(false);
 		await act(async () => details?.querySelector("summary")?.click());
-		const link = details?.querySelector("a");
-		expect(link?.href).toBe(
+		const links = [...(details?.querySelectorAll("a") ?? [])];
+		expect(links.map((link) => link.href)).toEqual([
+			"https://www.bitpont.com/swap/base/eth/usdc/#swap-workspace",
 			"https://www.bitpont.com/bridge/ethereum/usdc/base/usdc/#bridgeTicket",
-		);
-		expect(link?.target).toBe("_blank");
-		expect(link?.rel).toBe("noopener noreferrer");
+			"https://www.bitpont.com/bridge/solana/usdc/base/usdc/#bridgeTicket",
+		]);
+		for (const link of links) {
+			expect(link.target).toBe("_blank");
+			expect(link.rel).toBe("noopener noreferrer");
+			expect(link.getAttribute("referrerpolicy")).toBe("no-referrer");
+			expect(new URL(link.href).search).toBe("");
+		}
 		expect(onConfirm).not.toHaveBeenCalled();
 		await click("Confirm");
 		expect(onConfirm).toHaveBeenCalledExactlyOnceWith(base);
@@ -89,16 +95,42 @@ describe("checkout payment option panel", () => {
 			await renderPanel([other]);
 			expect(container?.querySelector("details")).toBeNull();
 		}
-		await renderPanel([
-			base,
-			{
-				...base,
-				receivingMethodId: "method-ethereum",
-				paymentMethodId: "ethereum-usdc",
-				network: "ethereum",
-			},
-		]);
+	});
+
+	it("omits each directly payable Base funding source independently", async () => {
+		const base: Option = {
+			...option("chain", "Base"),
+			network: "base",
+			networkName: "Base",
+			paymentMethodId: "base-usdc",
+			asset: "USDC",
+		};
+		const eth: Option = { ...base, paymentMethodId: "base-eth", asset: "ETH" };
+		const ethereum: Option = {
+			...base,
+			receivingMethodId: "method-ethereum",
+			paymentMethodId: "ethereum-usdc",
+			network: "ethereum",
+		};
+		const solana: Option = {
+			...solanaUsdc(),
+			receivingMethodId: "method-solana",
+		};
+		await renderPanel([base, ethereum]);
+		expect(container?.querySelectorAll("details a")).toHaveLength(2);
+		expect(
+			container?.querySelector('details a[href*="/ethereum/"]'),
+		).toBeNull();
+		await renderPanel([base, ethereum, eth]);
+		expect(container?.querySelectorAll("details a")).toHaveLength(1);
+		expect(container?.querySelector("details a")?.getAttribute("href")).toBe(
+			"https://www.bitpont.com/bridge/solana/usdc/base/usdc/#bridgeTicket",
+		);
+		await renderPanel([base, ethereum, eth, solana]);
 		expect(container?.querySelector("details")).toBeNull();
+		await renderPanel([base, solana]);
+		expect(container?.querySelectorAll("details a")).toHaveLength(2);
+		expect(container?.querySelector('details a[href*="/solana/"]')).toBeNull();
 	});
 
 	it("keeps the Solana USDC funding links static and separate from checkout", async () => {

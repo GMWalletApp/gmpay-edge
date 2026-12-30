@@ -235,20 +235,30 @@ function fundingOptions(selected: Option, options: Option[]) {
 		options.some(
 			(option) => option.network === network && option.asset === asset,
 		);
-	if (
-		selected.network === "base" &&
-		selected.paymentMethodId === "base-usdc" &&
-		!accepts("ethereum", "USDC")
-	) {
+	if (selected.network === "base" && selected.paymentMethodId === "base-usdc") {
+		const links = [];
+		if (!accepts("base", "ETH")) {
+			links.push({
+				href: "https://www.bitpont.com/swap/base/eth/usdc/#swap-workspace",
+				label: m.checkout_swap_base_eth(),
+			});
+		}
+		if (!accepts("ethereum", "USDC")) {
+			links.push({
+				href: "https://www.bitpont.com/bridge/ethereum/usdc/base/usdc/#bridgeTicket",
+				label: m.checkout_review_base_bridge(),
+			});
+		}
+		if (!accepts("solana", "USDC")) {
+			links.push({
+				href: "https://www.bitpont.com/bridge/solana/usdc/base/usdc/#bridgeTicket",
+				label: m.checkout_bridge_solana_usdc_to_base(),
+			});
+		}
 		return {
-			summary: m.checkout_usdc_on_ethereum(),
-			hint: m.checkout_base_bridge_hint(),
-			links: [
-				{
-					href: "https://www.bitpont.com/bridge/ethereum/usdc/base/usdc/#bridgeTicket",
-					label: m.checkout_review_base_bridge(),
-				},
-			],
+			summary: m.checkout_need_base_usdc(),
+			hint: m.checkout_base_funding_hint(),
+			links,
 		};
 	}
 	if (
