@@ -73,6 +73,11 @@ export function SelectPaymentOptionPanel({
 		(option) => option.paymentMethodId === paymentMethodId,
 	);
 
+	const funding =
+		!busy && !loading && !onBack && !unavailableReason && selected
+			? fundingOptions(selected, options)
+			: null;
+
 	return (
 		<section className="w-full pb-4">
 			<div className="mb-3 flex items-center gap-2">
@@ -189,10 +194,102 @@ export function SelectPaymentOptionPanel({
 					>
 						{m.common_confirm()}
 					</Button>
+					{funding?.links.length ? (
+						<details
+							key={paymentMethodId}
+							className="mt-4 text-muted-foreground text-sm"
+						>
+							<summary className="cursor-pointer text-foreground">
+								{funding.summary}
+							</summary>
+							<p className="my-2">{funding.hint}</p>
+							{funding.links.map(({ href, label }) => (
+								<a
+									key={href}
+									className="block py-2 text-foreground underline underline-offset-4"
+									href={href}
+									referrerPolicy="no-referrer"
+									rel="noopener noreferrer"
+									target="_blank"
+								>
+									{label}
+								</a>
+							))}
+						</details>
+					) : null}
 				</>
 			)}
 		</section>
 	);
+}
+
+function fundingOptions(selected: Option, options: Option[]) {
+	if (
+		selected.current ||
+		selected.railKind !== "chain" ||
+		selected.asset !== "USDC"
+	)
+		return null;
+	// Never suggest converting an asset the merchant accepts directly.
+	const accepts = (network: string, asset: string) =>
+		options.some(
+			(option) => option.network === network && option.asset === asset,
+		);
+	if (selected.network === "base" && selected.paymentMethodId === "base-usdc") {
+		const links = [];
+		if (!accepts("base", "ETH")) {
+			links.push({
+				href: "https://www.bitpont.com/swap/base/eth/usdc/#swap-workspace",
+				label: m.checkout_swap_base_eth(),
+			});
+		}
+		if (!accepts("ethereum", "USDC")) {
+			links.push({
+				href: "https://www.bitpont.com/bridge/ethereum/usdc/base/usdc/#bridgeTicket",
+				label: m.checkout_review_base_bridge(),
+			});
+		}
+		if (!accepts("solana", "USDC")) {
+			links.push({
+				href: "https://www.bitpont.com/bridge/solana/usdc/base/usdc/#bridgeTicket",
+				label: m.checkout_bridge_solana_usdc_to_base(),
+			});
+		}
+		return {
+			summary: m.checkout_need_base_usdc(),
+			hint: m.checkout_base_funding_hint(),
+			links,
+		};
+	}
+	if (
+		selected.network !== "solana" ||
+		selected.paymentMethodId !== "solana-usdc"
+	)
+		return null;
+	const links = [];
+	if (!accepts("solana", "SOL")) {
+		links.push({
+			href: "https://www.bitpont.com/swap/sol/usdc/#swap-workspace",
+			label: m.checkout_swap_sol(),
+		});
+	}
+	if (!accepts("bsc", "USDT")) {
+		links.push({
+			href: "https://www.bitpont.com/bridge/evm-56/usdt/solana/usdc/#bridgeTicket",
+			label: m.checkout_bridge_bsc_usdt(),
+		});
+	}
+	if (!accepts("bsc", "USDC")) {
+		links.push({
+			href: "https://www.bitpont.com/bridge/evm-56/usdc/solana/usdc/#bridgeTicket",
+			label: m.checkout_bridge_bsc_usdc(),
+		});
+	}
+	return {
+		summary: m.checkout_need_solana_usdc(),
+		hint: m.checkout_solana_funding_hint(),
+		links,
+	};
 }
 
 function kindLabel(kind: RailKind | "") {
